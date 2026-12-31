@@ -87,7 +87,7 @@ export function AccountModal({
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <img
-              src="/assets/aistudio/file_0000000038d09208931b78b4be0ba417_14715553.png"
+              src="/pwa-192x192.png"
               alt="AirTune লোগো"
               className="w-10 h-10 rounded-xl object-cover bg-[#101215] shrink-0"
             />

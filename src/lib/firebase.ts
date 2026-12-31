@@ -106,7 +106,10 @@ export function mapAuthErrorToBengali(error: unknown): string {
     return 'ব্রাউজার পপ-আপ ব্লক করেছে। পপ-আপ অনুমতি দিন অথবা Chrome-এ আলাদা ট্যাবে খুলুন।';
   }
   if (code === 'auth/unauthorized-domain') {
-    return 'এই ডোমেইনে Google লগইন অনুমোদিত নয়।';
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return host
+      ? `“${host}” ডোমেইনটি Firebase Console → Authentication → Settings → Authorized domains-এ যোগ করুন, তারপর আবার লগইন করুন।`
+      : 'এই ডোমেইনে Google লগইন অনুমোদিত নয়। Firebase Console → Authorized domains-এ ডোমেইনটি যোগ করুন।';
   }
   if (code === 'auth/network-request-failed') {
     return 'ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';

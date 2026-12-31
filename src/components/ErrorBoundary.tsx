@@ -28,7 +28,7 @@ export class ErrorBoundary extends Component<Props, State> {
         <div className="min-h-screen bg-[#101215] text-[#F3F4F6] flex items-center justify-center p-6">
           <div className="max-w-sm w-full rounded-3xl bg-[#171A1F] border border-[#323742] p-6 text-center space-y-4">
             <img
-              src="/assets/aistudio/file_0000000038d09208931b78b4be0ba417_14715553.png"
+              src="/pwa-192x192.png"
               alt="AirTune লোগো"
               className="w-14 h-14 rounded-2xl object-cover bg-[#101215] mx-auto"
             />

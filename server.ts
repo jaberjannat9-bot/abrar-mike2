@@ -512,12 +512,39 @@ const CATALOG_MAP: Record<string, { type: 'trending' | 'search'; query: string; 
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use((_req: Request, res: Response, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
 app.use(express.json({ limit: '64kb' }));
+
+// Lightweight per-IP sliding window rate limiter (60 req/min) to protect free hosting & upstream APIs
+const rateBuckets = new Map<string, number[]>();
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQ = 60;
+function apiRateLimit(req: Request, res: Response, next: () => void) {
+  const ip = req.ip || req.socket.remoteAddress || 'anon';
+  const now = Date.now();
+  const prev = rateBuckets.get(ip) || [];
+  const recent = prev.filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (recent.length >= RATE_MAX_REQ) {
+    res.status(429).json({
+      error: 'অল্প সময়ে অনেক বেশি অনুরোধ এসেছে। কয়েক সেকেন্ড পরে আবার চেষ্টা করুন।',
+      tracks: [],
+    });
+    return;
+  }
+  recent.push(now);
+  if (rateBuckets.size > 500) {
+    const firstKey = rateBuckets.keys().next().value;
+    if (firstKey) rateBuckets.delete(firstKey);
+  }
+  rateBuckets.set(ip, recent);
+  next();
+}
+app.use(['/api/search', '/api/catalog', '/api/radio'], apiRateLimit);
 
 const responseCache = new Map<string, { expires: number; body: unknown }>();
 function getCached<T>(key: string): T | null {
@@ -865,6 +892,18 @@ app.get('/api/stream', async (req: Request, res: Response) => {
   }
 });
 
+// Explicit JSON 404 for unknown API endpoints instead of returning SPA HTML
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API এন্ডপয়েন্ট পাওয়া যায়নি।' });
+});
+
+// Safe global Express error middleware (never leaks stack traces)
+app.use((_err: unknown, _req: Request, res: Response, _next: () => void) => {
+  if (!res.headersSent) {
+    res.status(500).json({ error: 'সার্ভারে সাময়িক সমস্যা হয়েছে।' });
+  }
+});
+
 async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -876,16 +915,42 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            const base = path.basename(filePath);
+            if (
+              base === 'sw.js' ||
+              base === 'registerSW.js' ||
+              base === 'index.html' ||
+              base === 'manifest.webmanifest'
+            ) {
+              res.setHeader('Cache-Control', 'no-cache');
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else {
+              res.setHeader('Cache-Control', 'public, max-age=604800');
+            }
+          },
+        })
+      );
       app.get('*', (_req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distPath, 'index.html'));
       });
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`AirTune server listening on http://localhost:${PORT}`);
   });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {

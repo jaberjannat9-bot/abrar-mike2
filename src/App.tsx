@@ -1560,7 +1560,7 @@ export default function App() {
             className="flex items-center gap-2 font-display text-lg md:text-xl font-bold tracking-tight text-[#F3F4F6] whitespace-nowrap shrink-0"
           >
             <img
-              src="/assets/aistudio/file_0000000038d09208931b78b4be0ba417_14715553.png"
+              src="/pwa-192x192.png"
               alt="AirTune লোগো"
               className="w-8 h-8 md:w-9 md:h-9 rounded-xl object-cover bg-[#101215] shrink-0"
             />
