@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: airtune
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.mjs
+    startCommand: node server.mjs
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
