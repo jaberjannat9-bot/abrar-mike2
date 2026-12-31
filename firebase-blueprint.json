@@ -1,0 +1,276 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user's private profile (PII strictly isolated to owner).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Google account display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified Google account email address."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional Google avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "createdAt", "updatedAt"]
+    },
+    "SavedTrack": {
+      "title": "SavedTrack",
+      "description": "A favorite, listening history, or custom link track saved in the user's cloud account.",
+      "type": "object",
+      "properties": {
+        "docId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sanitized Firestore document ID."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Original track identifier."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Artist or radio station name."
+        },
+        "album": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Album or collection name."
+        },
+        "durationSec": {
+          "type": "number",
+          "description": "Duration in seconds (0 for live streams)."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Cover artwork URL."
+        },
+        "streamUrl": {
+          "type": "string",
+          "maxLength": 1500,
+          "description": "Audio or YouTube stream URL."
+        },
+        "proxyEligible": {
+          "type": "boolean",
+          "description": "Whether stream can be proxied via /api/stream."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["itunes", "audius", "archive", "radio", "custom_url", "youtube"],
+          "description": "Non-local audio source."
+        },
+        "isFullTrack": {
+          "type": "boolean",
+          "description": "True for full tracks, false for previews."
+        },
+        "isLive": {
+          "type": "boolean",
+          "description": "True for live radio streams."
+        },
+        "youtubeId": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional YouTube video ID."
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Track genre label."
+        },
+        "addedAt": {
+          "type": "number",
+          "description": "Epoch ms when saved."
+        },
+        "playedAt": {
+          "type": "number",
+          "description": "Epoch ms when last played (for history)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "docId",
+        "id",
+        "uid",
+        "title",
+        "artist",
+        "album",
+        "durationSec",
+        "artworkUrl",
+        "streamUrl",
+        "proxyEligible",
+        "source",
+        "isFullTrack",
+        "isLive",
+        "youtubeId",
+        "genre",
+        "addedAt",
+        "playedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedPlaylist": {
+      "title": "SavedPlaylist",
+      "description": "User-created custom playlist synced to their Google account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Playlist document ID."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Playlist display name."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Bounded list of up to 50 tracks in this playlist."
+        },
+        "playlistCreatedAt": {
+          "type": "number",
+          "description": "Client epoch ms timestamp when playlist was created."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["id", "uid", "name", "tracks", "playlistCreatedAt", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Synced equalizer settings, hearing guard limit, and headset preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "eqSettings": {
+          "type": "object",
+          "description": "10-band equalizer settings map."
+        },
+        "maxVolume": {
+          "type": "number",
+          "description": "Hearing guard max volume cap between 0.5 and 1.0."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "eqSettings", "maxVolume", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private Google account profile for each AirTune user (owner-only)."
+    },
+    "/users/{userId}/favorites/{trackDocId}": {
+      "schema": { "$ref": "SavedTrack" },
+      "description": "User's favorite songs that persist across logout and devices."
+    },
+    "/users/{userId}/history/{trackDocId}": {
+      "schema": { "$ref": "SavedTrack" },
+      "description": "User's listening history that persists across logout and devices."
+    },
+    "/users/{userId}/customLinks/{trackDocId}": {
+      "schema": { "$ref": "SavedTrack" },
+      "description": "User's saved YouTube and direct audio stream links."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "SavedPlaylist" },
+      "description": "User's custom playlists (bounded to 50 tracks each)."
+    },
+    "/users/{userId}/settings/preferences": {
+      "schema": { "$ref": "UserPreferences" },
+      "description": "User's equalizer settings and hearing guard cap."
+    }
+  }
+}

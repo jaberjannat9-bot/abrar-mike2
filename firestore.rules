@@ -1,0 +1,296 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything unless explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared hardened helper primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalUrl(val, maxLen) {
+      return val is string && val.size() <= maxLen && (
+        val.size() == 0 ||
+        val.matches('^https?://.*')
+      );
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) ||
+        existsAfter(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // ---- Validation Blueprints (called on BOTH create & update) ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidString(data.displayName, 0, 120)
+        && isValidString(data.email, 3, 254)
+        && isValidOptionalUrl(data.photoURL, 1024)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedTrack(data, userId, docId) {
+      return data.keys().hasAll([
+          'docId', 'id', 'uid', 'title', 'artist', 'album',
+          'durationSec', 'artworkUrl', 'streamUrl', 'proxyEligible',
+          'source', 'isFullTrack', 'isLive', 'youtubeId', 'genre',
+          'addedAt', 'playedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'docId', 'id', 'uid', 'title', 'artist', 'album',
+          'durationSec', 'artworkUrl', 'streamUrl', 'proxyEligible',
+          'source', 'isFullTrack', 'isLive', 'youtubeId', 'genre',
+          'addedAt', 'playedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.docId)
+        && data.docId == docId
+        && isValidString(data.id, 1, 240)
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.artist, 0, 160)
+        && isValidString(data.album, 0, 160)
+        && (data.durationSec is int || data.durationSec is float)
+        && data.durationSec >= 0 && data.durationSec <= 86400
+        && isValidOptionalUrl(data.artworkUrl, 1024)
+        && isValidOptionalUrl(data.streamUrl, 1500)
+        && data.proxyEligible is bool
+        && data.source in ['itunes', 'audius', 'archive', 'radio', 'custom_url', 'youtube']
+        && data.isFullTrack is bool
+        && data.isLive is bool
+        && isValidString(data.youtubeId, 0, 32)
+        && isValidString(data.genre, 0, 80)
+        && (data.addedAt is int || data.addedAt is float) && data.addedAt >= 0
+        && (data.playedAt is int || data.playedAt is float) && data.playedAt >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedPlaylist(data, userId, playlistId) {
+      return data.keys().hasAll(['id', 'uid', 'name', 'tracks', 'playlistCreatedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'name', 'tracks', 'playlistCreatedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == playlistId
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidString(data.name, 1, 100)
+        && data.tracks is list
+        && data.tracks.size() <= 50
+        && (data.tracks.size() == 0 || data.tracks[0] is map)
+        && (data.playlistCreatedAt is int || data.playlistCreatedAt is float) && data.playlistCreatedAt >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEqSettings(eq) {
+      return eq is map
+        && eq.keys().hasAll(['enabled', 'presetId', 'gains', 'bassBoost', 'preamp', 'balance', 'spatialWidth', 'effectMode', 'reverbLevel', 'customPresets'])
+        && eq.keys().hasOnly(['enabled', 'presetId', 'gains', 'bassBoost', 'preamp', 'balance', 'spatialWidth', 'effectMode', 'reverbLevel', 'customPresets'])
+        && eq.enabled is bool
+        && isValidString(eq.presetId, 1, 80)
+        && eq.gains is list && eq.gains.size() == 10 && (eq.gains[0] is int || eq.gains[0] is float)
+        && (eq.bassBoost is int || eq.bassBoost is float) && eq.bassBoost >= 0 && eq.bassBoost <= 12
+        && (eq.preamp is int || eq.preamp is float) && eq.preamp >= -6 && eq.preamp <= 6
+        && (eq.balance is int || eq.balance is float) && eq.balance >= -1 && eq.balance <= 1
+        && (eq.spatialWidth is int || eq.spatialWidth is float) && eq.spatialWidth >= 0 && eq.spatialWidth <= 100
+        && eq.effectMode in ['normal', '8d', 'slowed_reverb', 'nightcore']
+        && (eq.reverbLevel is int || eq.reverbLevel is float) && eq.reverbLevel >= 0 && eq.reverbLevel <= 100
+        && eq.customPresets is list && eq.customPresets.size() <= 20
+        && (eq.customPresets.size() == 0 || eq.customPresets[0] is map);
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll(['uid', 'eqSettings', 'maxVolume', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'eqSettings', 'maxVolume', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidEqSettings(data.eqSettings)
+        && (data.maxVolume is int || data.maxVolume is float)
+        && data.maxVolume >= 0.5 && data.maxVolume <= 1.0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Private User Profile (PII strictly owner-only) ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // ---- Favorite Songs ----
+      match /favorites/{trackDocId} {
+        allow get: if isValidId(userId) && isValidId(trackDocId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(trackDocId)
+          && isOwner(userId)
+          && isValidSavedTrack(incoming(), userId, trackDocId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(trackDocId)
+          && isOwner(userId)
+          && isValidSavedTrack(incoming(), userId, trackDocId)
+          && incoming().uid == existing().uid
+          && incoming().docId == existing().docId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'artist', 'album', 'durationSec', 'artworkUrl', 'streamUrl',
+            'proxyEligible', 'source', 'isFullTrack', 'isLive', 'youtubeId', 'genre',
+            'addedAt', 'playedAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(trackDocId) && isOwner(userId);
+      }
+
+      // ---- Listening History (persists across logout & re-login) ----
+      match /history/{trackDocId} {
+        allow get: if isValidId(userId) && isValidId(trackDocId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(trackDocId)
+          && isOwner(userId)
+          && isValidSavedTrack(incoming(), userId, trackDocId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(trackDocId)
+          && isOwner(userId)
+          && isValidSavedTrack(incoming(), userId, trackDocId)
+          && incoming().uid == existing().uid
+          && incoming().docId == existing().docId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'artist', 'album', 'durationSec', 'artworkUrl', 'streamUrl',
+            'proxyEligible', 'source', 'isFullTrack', 'isLive', 'youtubeId', 'genre',
+            'addedAt', 'playedAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(trackDocId) && isOwner(userId);
+      }
+
+      // ---- Saved YouTube & Direct Audio Links ----
+      match /customLinks/{trackDocId} {
+        allow get: if isValidId(userId) && isValidId(trackDocId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(trackDocId)
+          && isOwner(userId)
+          && isValidSavedTrack(incoming(), userId, trackDocId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(trackDocId)
+          && isOwner(userId)
+          && isValidSavedTrack(incoming(), userId, trackDocId)
+          && incoming().uid == existing().uid
+          && incoming().docId == existing().docId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'artist', 'album', 'durationSec', 'artworkUrl', 'streamUrl',
+            'proxyEligible', 'source', 'isFullTrack', 'isLive', 'youtubeId', 'genre',
+            'addedAt', 'playedAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(trackDocId) && isOwner(userId);
+      }
+
+      // ---- Custom Playlists ----
+      match /playlists/{playlistId} {
+        allow get: if isValidId(userId) && isValidId(playlistId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(playlistId)
+          && isOwner(userId)
+          && isValidSavedPlaylist(incoming(), userId, playlistId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(playlistId)
+          && isOwner(userId)
+          && isValidSavedPlaylist(incoming(), userId, playlistId)
+          && incoming().uid == existing().uid
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tracks', 'playlistCreatedAt', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(playlistId) && isOwner(userId);
+      }
+
+      // ---- EQ & Hearing Guard Preferences ----
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && settingId == 'preferences' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && settingId == 'preferences'
+          && isOwner(userId)
+          && isValidUserPreferences(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow update: if isValidId(userId)
+          && settingId == 'preferences'
+          && isOwner(userId)
+          && isValidUserPreferences(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['eqSettings', 'maxVolume', 'updatedAt']);
+        allow delete: if isValidId(userId) && settingId == 'preferences' && isOwner(userId);
+      }
+    }
+  }
+}

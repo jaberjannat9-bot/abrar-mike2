@@ -1,0 +1,6 @@
+{
+  "name": "AirTune — ব্লুটুথ হেডফোন ও মিউজিক স্টুডিও",
+  "description": "AirTune হলো সম্পূর্ণ ফ্রি ব্লুটুথ হেডফোন কন্ট্রোলার, চার্জ মনিটর, লোকাল মিউজিক প্লেয়ার, ফ্রি অনলাইন গান সার্চ, ১০-ব্যান্ড ইকুয়ালাইজার ও ৮ডি অডিও স্টুডিও।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
