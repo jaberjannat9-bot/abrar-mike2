@@ -4,7 +4,6 @@ import {
   Heart,
   ListMusic,
   Moon,
-  Music2,
   Pause,
   Play,
   Repeat,
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AudioTrack, StudioEffectMode } from '../types';
 import { formatTime } from '../lib/constants';
+import { TrackArtwork } from './TrackArtwork';
 
 interface MiniPlayerBarProps {
   track: AudioTrack | null;
@@ -128,16 +128,7 @@ export function MiniPlayerBar({
 
           <div className="flex flex-col items-center gap-6 my-auto">
             <div className="w-64 h-64 rounded-3xl overflow-hidden bg-[#171A1F] border border-[#2D313B] flex items-center justify-center">
-              {track.artworkUrl ? (
-                <img
-                  src={track.artworkUrl}
-                  alt={track.title}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <Music2 className="w-16 h-16 text-[#E8923E]" />
-              )}
+              <TrackArtwork track={track} iconClassName="w-16 h-16 text-[#E8923E]" />
             </div>
 
             <div className="w-full max-w-sm flex items-center justify-between gap-3">
@@ -293,16 +284,7 @@ export function MiniPlayerBar({
             className="flex items-center gap-3 min-w-0 flex-1 md:flex-none md:w-72 text-left"
           >
             <div className="w-10 h-10 md:w-12 md:h-12 rounded-xl overflow-hidden bg-[#20242B] border border-[#2D313B] shrink-0 flex items-center justify-center">
-              {track.artworkUrl ? (
-                <img
-                  src={track.artworkUrl}
-                  alt={track.title}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <Music2 className="w-5 h-5 text-[#E8923E]" />
-              )}
+              <TrackArtwork track={track} iconClassName="w-5 h-5 text-[#E8923E]" />
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold text-[#F3F4F6] truncate">{track.title}</p>

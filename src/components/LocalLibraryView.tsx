@@ -9,6 +9,7 @@ import {
   Play,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Trash2,
   Youtube,
@@ -16,6 +17,7 @@ import {
 import type { AudioTrack, CustomPlaylist } from '../types';
 import { formatFileSize, formatTime } from '../lib/constants';
 import { extractYouTubeVideoId } from '../lib/localDb';
+import { TrackArtwork } from './TrackArtwork';
 
 interface LocalLibraryViewProps {
   tracks: AudioTrack[];
@@ -45,15 +47,56 @@ interface LocalLibraryViewProps {
 type HubSection = 'catalog' | 'radio' | 'playlists' | 'links' | 'local';
 
 const CATALOG_CATEGORIES = [
+  { id: 'bangla_all', label: 'বাংলা সব' },
+  { id: 'bangla_song', label: 'বাংলা গান' },
+  { id: 'bangla_gojol', label: 'বাংলা গজল' },
+  { id: 'bangla_waz', label: 'বাংলা ওয়াজ' },
+  { id: 'auto_latest', label: 'নতুন (অটো)' },
+  { id: 'indian_viral', label: 'ইন্ডিয়ান ভাইরাল' },
+  { id: 'global_viral', label: 'বিশ্ব ভাইরাল' },
   { id: 'trending', label: 'ট্রেন্ডিং' },
-  { id: 'bangla', label: 'বাংলা' },
   { id: 'hindi', label: 'হিন্দি' },
   { id: 'lofi', label: 'লো-ফাই' },
   { id: 'rock', label: 'রক' },
   { id: 'edm', label: 'ইলেকট্রনিক' },
-  { id: 'islamic', label: 'ইসলামিক' },
   { id: 'jazz', label: 'জ্যাজ' },
 ];
+
+const FILTERABLE_CATEGORY_SET = new Set([
+  'bangla_all',
+  'bangla_song',
+  'bangla_gojol',
+  'bangla_waz',
+  'indian_viral',
+  'global_viral',
+  'auto_latest',
+]);
+
+const BENGALI_GENRE_LABELS = new Set([
+  'বাংলা গান',
+  'বাংলা গজল',
+  'বাংলা ওয়াজ',
+  'ইন্ডিয়ান ভাইরাল',
+  'বিশ্ব ভাইরাল',
+  'নতুন বাংলা',
+  'ইন্ডিয়ান নতুন',
+  'বিশ্ব নতুন',
+]);
+
+function formatSyncTime(ts: number): string {
+  if (!ts) return 'এখনই আপডেট হচ্ছে';
+  try {
+    return new Date(ts).toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+}
+
+function formatPlayCount(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(count >= 10_000_000 ? 0 : 1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(count >= 100_000 ? 0 : 1)}K`;
+  return String(count);
+}
 
 const RADIO_PRESETS = [
   { q: 'bangla', label: 'বাংলা FM' },
@@ -92,10 +135,30 @@ export function LocalLibraryView({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [section, setSection] = useState<HubSection>('catalog');
 
-  // Unlimited Catalog State
-  const [category, setCategory] = useState('trending');
+  // Unlimited Catalog State (defaults to curated free Bengali songs, gojols & waz!)
+  const [category, setCategory] = useState('bangla_all');
   const [catalogTracks, setCatalogTracks] = useState<AudioTrack[]>([]);
   const [catalogOffset, setCatalogOffset] = useState(0);
+  const [catalogTotal, setCatalogTotal] = useState<number | null>(null);
+  const [libraryCounts, setLibraryCounts] = useState<{
+    all: number;
+    song: number;
+    gojol: number;
+    waz: number;
+    indian?: number;
+    global?: number;
+  } | null>(null);
+  const [latestCounts, setLatestCounts] = useState<{
+    all: number;
+    bangla: number;
+    indian: number;
+    global: number;
+  } | null>(null);
+  const [latestBucket, setLatestBucket] = useState<'all' | 'bangla' | 'indian' | 'global'>('all');
+  const [lastSyncedAt, setLastSyncedAt] = useState(0);
+  const [autoRefreshing, setAutoRefreshing] = useState(false);
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogLength, setCatalogLength] = useState<'all' | 'full' | 'short'>('all');
   const [catalogHasMore, setCatalogHasMore] = useState(true);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -131,36 +194,77 @@ export function LocalLibraryView({
 
   const favoriteIds = useMemo(() => new Set(favorites.map((t) => t.id)), [favorites]);
 
-  const loadCatalog = useCallback(async (cat: string, offset: number, append: boolean) => {
-    setCatalogLoading(true);
-    setCatalogError(null);
-    try {
-      const res = await fetch(
-        `/api/catalog?category=${encodeURIComponent(cat)}&offset=${offset}&limit=20`
-      );
-      const data = (await res.json()) as {
-        tracks?: AudioTrack[];
-        hasMore?: boolean;
-        error?: string;
-      };
-      if (!res.ok) {
-        setCatalogError(data.error || 'গান লোড করতে সমস্যা হয়েছে।');
-        return;
+  const loadCatalog = useCallback(
+    async (
+      cat: string,
+      offset: number,
+      append: boolean,
+      q = '',
+      lengthMode: 'all' | 'full' | 'short' = 'all',
+      bucket: 'all' | 'bangla' | 'indian' | 'global' = 'all',
+      forceRefresh = false
+    ) => {
+      if (forceRefresh) setAutoRefreshing(true);
+      setCatalogLoading(true);
+      setCatalogError(null);
+      try {
+        const params = new URLSearchParams({
+          category: cat,
+          offset: String(offset),
+          limit: cat === 'auto_latest' ? '40' : '30',
+        });
+        if (FILTERABLE_CATEGORY_SET.has(cat)) {
+          if (q.trim()) params.set('q', q.trim());
+          if (lengthMode !== 'all') params.set('length', lengthMode);
+        }
+        if (cat === 'auto_latest') {
+          params.set('bucket', bucket);
+          if (forceRefresh) params.set('refresh', '1');
+        }
+        const res = await fetch(`/api/catalog?${params.toString()}`);
+        const data = (await res.json()) as {
+          tracks?: AudioTrack[];
+          hasMore?: boolean;
+          total?: number;
+          lastSyncedAt?: number;
+          counts?: {
+            all: number;
+            song: number;
+            gojol: number;
+            waz: number;
+            indian?: number;
+            global?: number;
+          };
+          latestCounts?: { all: number; bangla: number; indian: number; global: number };
+          error?: string;
+        };
+        if (!res.ok) {
+          setCatalogError(data.error || 'গান লোড করতে সমস্যা হয়েছে।');
+          return;
+        }
+        const incoming = Array.isArray(data.tracks) ? data.tracks : [];
+        setCatalogTracks((prev) => {
+          if (!append) return incoming;
+          const existing = new Set(prev.map((p) => p.id));
+          return [...prev, ...incoming.filter((i) => !existing.has(i.id))];
+        });
+        setCatalogOffset(offset + incoming.length);
+        setCatalogTotal(typeof data.total === 'number' ? data.total : null);
+        if (data.counts) setLibraryCounts(data.counts);
+        if (data.latestCounts) setLatestCounts(data.latestCounts);
+        if (typeof data.lastSyncedAt === 'number' && data.lastSyncedAt > 0) {
+          setLastSyncedAt(data.lastSyncedAt);
+        }
+        setCatalogHasMore(Boolean(data.hasMore) && incoming.length > 0);
+      } catch {
+        setCatalogError('ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।');
+      } finally {
+        setCatalogLoading(false);
+        setAutoRefreshing(false);
       }
-      const incoming = Array.isArray(data.tracks) ? data.tracks : [];
-      setCatalogTracks((prev) => {
-        if (!append) return incoming;
-        const existing = new Set(prev.map((p) => p.id));
-        return [...prev, ...incoming.filter((i) => !existing.has(i.id))];
-      });
-      setCatalogOffset(offset + incoming.length);
-      setCatalogHasMore(Boolean(data.hasMore) && incoming.length > 0);
-    } catch {
-      setCatalogError('ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।');
-    } finally {
-      setCatalogLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   const loadRadio = useCallback(async (q: string) => {
     setRadioLoading(true);
@@ -182,10 +286,23 @@ export function LocalLibraryView({
     }
   }, []);
 
-  // Auto-load unlimited free catalog immediately (zero upload required!)
+  // Auto-load curated library / live auto-releases / catalog with light debounce for typing search
   useEffect(() => {
-    loadCatalog(category, 0, false);
-  }, [category, loadCatalog]);
+    const isFilterable = FILTERABLE_CATEGORY_SET.has(category);
+    const delay = isFilterable && catalogSearch.trim() ? 220 : 0;
+    const timer = window.setTimeout(() => {
+      loadCatalog(
+        category,
+        0,
+        false,
+        isFilterable ? catalogSearch : '',
+        isFilterable ? catalogLength : 'all',
+        latestBucket,
+        false
+      );
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [category, catalogSearch, catalogLength, latestBucket, loadCatalog]);
 
   // Load radio stations when switching to Radio tab or changing preset
   useEffect(() => {
@@ -299,10 +416,16 @@ export function LocalLibraryView({
         ? 'লাইভ রেডিও'
         : track.source === 'youtube'
         ? 'YouTube'
+        : track.source === 'itunes'
+        ? track.genre === 'ইন্ডিয়ান নতুন' || track.genre === 'বিশ্ব নতুন'
+          ? `${track.genre} · ৩০ সে.`
+          : '৩০ সে. প্রিভিউ'
+        : (track.source === 'archive' || track.source === 'audius') &&
+          track.genre &&
+          BENGALI_GENRE_LABELS.has(track.genre)
+        ? track.genre
         : track.source === 'audius' || track.source === 'archive'
         ? 'পূর্ণ ফ্রি গান'
-        : track.source === 'itunes'
-        ? '৩০ সে. প্রিভিউ'
         : track.source === 'custom_url'
         ? 'ওয়েব স্ট্রিম'
         : formatFileSize(track.fileSizeBytes) || 'অফলাইন';
@@ -320,20 +443,7 @@ export function LocalLibraryView({
           className="flex items-center gap-3 min-w-0 flex-1 text-left"
         >
           <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#20242B] border border-[#2D313B] shrink-0 relative flex items-center justify-center">
-            {track.artworkUrl ? (
-              <img
-                src={track.artworkUrl}
-                alt={track.title}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            ) : track.source === 'radio' ? (
-              <Radio className="w-5 h-5 text-[#E8923E]" />
-            ) : track.source === 'youtube' ? (
-              <Youtube className="w-5 h-5 text-[#E8923E]" />
-            ) : (
-              <Music2 className="w-5 h-5 text-[#E8923E]" />
-            )}
+            <TrackArtwork track={track} iconClassName="w-5 h-5 text-[#E8923E]" />
             {active ? (
               <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
                 {isPlaying ? (
@@ -361,6 +471,14 @@ export function LocalLibraryView({
                 <>
                   <span aria-hidden="true"> · </span>
                   <span className="font-mono tabular-nums">{formatTime(track.durationSec)}</span>
+                </>
+              ) : null}
+              {typeof track.playCount === 'number' && track.playCount > 0 ? (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span className={active ? 'text-[#F2AC63]' : 'text-[#788090]'}>
+                    {formatPlayCount(track.playCount)} শোনা
+                  </span>
                 </>
               ) : null}
             </p>
@@ -475,21 +593,143 @@ export function LocalLibraryView({
       {section === 'catalog' ? (
         <div className="space-y-4">
           <div className="flex gap-2 overflow-x-auto pb-1">
-            {CATALOG_CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setCategory(cat.id)}
-                className={`min-h-[38px] px-3.5 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
-                  category === cat.id
-                    ? 'bg-[#251E17] border-[#E8923E] text-[#F2AC63]'
-                    : 'bg-[#171A1F] border-[#262A33] text-[#A6ACB8] hover:text-[#F3F4F6]'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
+            {CATALOG_CATEGORIES.map((cat) => {
+              const count =
+                cat.id === 'bangla_all'
+                  ? libraryCounts?.all
+                  : cat.id === 'bangla_song'
+                  ? libraryCounts?.song
+                  : cat.id === 'bangla_gojol'
+                  ? libraryCounts?.gojol
+                  : cat.id === 'bangla_waz'
+                  ? libraryCounts?.waz
+                  : cat.id === 'indian_viral'
+                  ? libraryCounts?.indian
+                  : cat.id === 'global_viral'
+                  ? libraryCounts?.global
+                  : cat.id === 'auto_latest'
+                  ? latestCounts?.all
+                  : undefined;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategory(cat.id)}
+                  className={`min-h-[38px] px-3.5 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                    category === cat.id
+                      ? 'bg-[#251E17] border-[#E8923E] text-[#F2AC63]'
+                      : 'bg-[#171A1F] border-[#262A33] text-[#A6ACB8] hover:text-[#F3F4F6]'
+                  }`}
+                >
+                  {cat.label}
+                  {typeof count === 'number' && count > 0 ? ` (${count})` : ''}
+                </button>
+              );
+            })}
           </div>
+
+          {category === 'auto_latest' ? (
+            <div className="rounded-2xl bg-[#1E1A15] border border-[#E8923E]/40 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-semibold text-[#F2AC63]">
+                    স্বয়ংক্রিয় নতুন গান সংগ্রহ চালু আছে
+                  </p>
+                  <p className="text-xs text-[#A6ACB8]">
+                    কোনো আপলোড ছাড়াই প্রতি ৩০ মিনিটে নতুন বাংলা, ইন্ডিয়ান ও বিশ্ব ভাইরাল গান আপডেট হয়
+                    {lastSyncedAt > 0 ? ` · সর্বশেষ আপডেট: ${formatSyncTime(lastSyncedAt)}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={autoRefreshing}
+                  onClick={() =>
+                    loadCatalog('auto_latest', 0, false, catalogSearch, catalogLength, latestBucket, true)
+                  }
+                  className="min-h-[36px] px-3.5 rounded-xl bg-[#E8923E] text-[#101215] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${autoRefreshing ? 'animate-spin' : ''}`} />
+                  <span>{autoRefreshing ? 'আপডেট হচ্ছে…' : 'এখনই রিফ্রেশ'}</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'সব নতুন', count: latestCounts?.all },
+                    { id: 'bangla', label: 'বাংলা', count: latestCounts?.bangla },
+                    { id: 'indian', label: 'ইন্ডিয়ান', count: latestCounts?.indian },
+                    { id: 'global', label: 'বিশ্ব', count: latestCounts?.global },
+                  ] as const
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setLatestBucket(sub.id)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-medium border transition-colors ${
+                      latestBucket === sub.id
+                        ? 'bg-[#251E17] border-[#E8923E] text-[#F2AC63]'
+                        : 'bg-[#101215] border-[#2C313C] text-[#A6ACB8] hover:text-[#F3F4F6]'
+                    }`}
+                  >
+                    {sub.label}
+                    {typeof sub.count === 'number' && sub.count > 0 ? ` (${sub.count})` : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {FILTERABLE_CATEGORY_SET.has(category) ? (
+            <div className="rounded-2xl bg-[#171A1F] border border-[#262A33] p-3.5 space-y-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#A6ACB8] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder={
+                    category === 'indian_viral'
+                      ? 'ইন্ডিয়ান ভাইরাল গান খুঁজুন (যেমন: Arijit, Shreya, Punjabi, Bollywood)…'
+                      : category === 'global_viral'
+                      ? 'বিশ্ব ভাইরাল গান খুঁজুন (যেমন: Skrillex, Zedd, Pop, Remix, Lo-Fi)…'
+                      : category === 'auto_latest'
+                      ? 'নতুন সংগৃহীত গানের মধ্যে খুঁজুন…'
+                      : 'বাংলা গান, গজল বা ওয়াজ খুঁজুন (যেমন: Kalarab, Abu Rayhan, Azhari, Rabindra)…'
+                  }
+                  className="w-full min-h-[42px] pl-10 pr-4 rounded-xl bg-[#101215] border border-[#323742] text-sm text-[#F3F4F6] placeholder:text-[#788090] focus:border-[#E8923E] focus:outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: 'সব' },
+                      { id: 'full', label: 'লং / পূর্ণ' },
+                      { id: 'short', label: 'শর্ট গান' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setCatalogLength(item.id)}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-medium border transition-colors ${
+                        catalogLength === item.id
+                          ? 'bg-[#E8923E] border-[#E8923E] text-[#101215] font-semibold'
+                          : 'bg-[#101215] border-[#2C313C] text-[#A6ACB8] hover:text-[#F3F4F6]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                {typeof catalogTotal === 'number' ? (
+                  <p className="text-xs text-[#A6ACB8] tabular-nums">
+                    মোট <span className="text-[#F2AC63] font-semibold">{catalogTotal}</span> টি ফ্রি অডিও
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
 
           {catalogError ? (
             <div className="rounded-2xl bg-[#2A1918] border border-[#E05A47]/40 p-4 text-sm text-[#F3F4F6]">
@@ -517,10 +757,24 @@ export function LocalLibraryView({
               <button
                 type="button"
                 disabled={catalogLoading}
-                onClick={() => loadCatalog(category, catalogOffset, true)}
+                onClick={() =>
+                  loadCatalog(
+                    category,
+                    catalogOffset,
+                    true,
+                    FILTERABLE_CATEGORY_SET.has(category) ? catalogSearch : '',
+                    FILTERABLE_CATEGORY_SET.has(category) ? catalogLength : 'all',
+                    latestBucket,
+                    false
+                  )
+                }
                 className="min-h-[46px] px-6 rounded-xl bg-[#171A1F] border border-[#323742] text-sm font-medium text-[#F3F4F6] hover:border-[#E8923E] disabled:opacity-50"
               >
-                {catalogLoading ? 'আরো লোড হচ্ছে…' : 'আরো গান লোড করুন'}
+                {catalogLoading
+                  ? 'আরো লোড হচ্ছে…'
+                  : typeof catalogTotal === 'number'
+                  ? `আরো লোড করুন (${catalogTracks.length} / ${catalogTotal})`
+                  : 'আরো গান লোড করুন'}
               </button>
             </div>
           ) : null}

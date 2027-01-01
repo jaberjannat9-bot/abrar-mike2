@@ -19,6 +19,7 @@ export interface AudioTrack {
   fileSizeBytes?: number;
   addedAt?: number;
   playCount?: number;
+  hasRealArtwork?: boolean;
 }
 
 export interface CustomPlaylist {

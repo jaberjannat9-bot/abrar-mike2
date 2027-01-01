@@ -28,6 +28,10 @@ type NormalizedTrack = {
   isLive?: boolean;
   genre: string;
   playCount?: number;
+  releaseDate?: string;
+  autoBucket?: 'bangla' | 'indian' | 'global';
+  isAutoLatest?: boolean;
+  hasRealArtwork?: boolean;
 };
 
 type ITunesResult = {
@@ -46,7 +50,7 @@ type AudiusTrack = {
   title?: string;
   user?: { name?: string; handle?: string };
   duration?: number;
-  artwork?: { '480x480'?: string; '150x150'?: string };
+  artwork?: { '1000x1000'?: string; '480x480'?: string; '150x150'?: string };
   genre?: string;
   is_streamable?: boolean;
   play_count?: number;
@@ -106,23 +110,28 @@ function mapAudiusList(items: AudiusTrack[]): NormalizedTrack[] {
     .filter((item): item is AudiusTrack & { id: string; title: string } =>
       Boolean(item.id && item.title && item.is_streamable !== false)
     )
-    .map((item) => ({
-      id: `audius-${item.id}`,
-      title: item.title.replace(/[_]+/g, ' ').trim(),
-      artist: item.user?.name || item.user?.handle || 'স্বাধীন শিল্পী',
-      album: 'Audius ফ্রি স্ট্রিম',
-      durationSec: typeof item.duration === 'number' ? item.duration : 180,
-      artworkUrl: item.artwork?.['480x480'] || item.artwork?.['150x150'] || '',
-      streamUrl: `https://api.audius.co/v1/tracks/${encodeURIComponent(item.id)}/stream?app_name=AirTune`,
-      proxyEligible: true,
-      source: 'audius' as const,
-      isFullTrack: true,
-      genre: item.genre || 'ইন্ডি',
-      playCount:
-        typeof item.play_count === 'number' && Number.isFinite(item.play_count) && item.play_count > 0
-          ? Math.round(item.play_count)
-          : undefined,
-    }));
+    .map((item) => {
+      const artworkUrl =
+        item.artwork?.['1000x1000'] || item.artwork?.['480x480'] || item.artwork?.['150x150'] || '';
+      return {
+        id: `audius-${item.id}`,
+        title: item.title.replace(/[_]+/g, ' ').trim(),
+        artist: item.user?.name || item.user?.handle || 'স্বাধীন শিল্পী',
+        album: 'Audius ফ্রি স্ট্রিম',
+        durationSec: typeof item.duration === 'number' ? item.duration : 180,
+        artworkUrl,
+        hasRealArtwork: Boolean(artworkUrl),
+        streamUrl: `https://api.audius.co/v1/tracks/${encodeURIComponent(item.id)}/stream?app_name=AirTune`,
+        proxyEligible: true,
+        source: 'audius' as const,
+        isFullTrack: true,
+        genre: item.genre || 'ইন্ডি',
+        playCount:
+          typeof item.play_count === 'number' && Number.isFinite(item.play_count) && item.play_count > 0
+            ? Math.round(item.play_count)
+            : undefined,
+      };
+    });
 }
 
 async function searchITunes(query: string, limit = 18): Promise<NormalizedTrack[]> {
@@ -190,6 +199,7 @@ type ArchiveFile = {
   length?: string | number;
   size?: string | number;
   format?: string;
+  source?: string;
 };
 
 const archiveSearchCache = new Map<string, { expires: number; tracks: NormalizedTrack[] }>();
@@ -266,7 +276,59 @@ async function resolveArchiveItem(
     const itemTitle = firstText(meta.metadata?.title || docItem.title, 'পূর্ণ ফ্রি গান');
     const itemCreator = firstText(meta.metadata?.creator || docItem.creator, 'Archive অডিও');
     const itemGenre = firstText(meta.metadata?.subject, 'পূর্ণ গান').split(/[;,]/)[0].trim().slice(0, 40) || 'পূর্ণ গান';
-    const artworkUrl = `https://archive.org/services/img/${encodeURIComponent(id)}`;
+    // Prefer true uploader-provided original cover art (skip auto-generated derivative waveform PNGs)
+    const origImages = files.filter((f) => {
+      if (!f.name || !/\.(jpg|jpeg|png|webp)$/i.test(f.name)) return false;
+      if (f.source && f.source !== 'original') return false;
+      const low = f.name.toLowerCase();
+      if (low.includes('spectrogram') || low.includes('_thumb') || low.includes('__ia_thumb')) return false;
+      const sizeBytes = Number(f.size) || 0;
+      if (sizeBytes > 0 && sizeBytes < 4_000) return false;
+      return true;
+    });
+    origImages.sort((a, b) => {
+      const score = (img: ArchiveFile) => {
+        const l = (img.name || '').toLowerCase();
+        const named = /(cover|front|folder|poster|banner|album|art|jacket|img)/.test(l) ? 10 : 0;
+        const itemImg = (img.format || '').toLowerCase().includes('item image') ? 5 : 0;
+        const jpg = /\.(jpg|jpeg)$/i.test(l) ? 3 : 0;
+        return named + itemImg + jpg;
+      };
+      return score(b) - score(a);
+    });
+    const bestOrigImg = origImages[0]?.name;
+    let artworkUrl = bestOrigImg
+      ? `https://archive.org/download/${encodeURIComponent(id)}/${bestOrigImg
+          .split('/')
+          .map((seg) => encodeURIComponent(seg))
+          .join('/')}`
+      : `https://archive.org/services/img/${encodeURIComponent(id)}`;
+    let hasRealArtwork = Boolean(bestOrigImg);
+
+    // If a Bangla Waz / Tafsir lecture has no original uploader cover, auto-assign speaker portrait or tasteful Waz banner
+    if (!hasRealArtwork) {
+      const wazHay = `${itemTitle} ${itemCreator} ${itemGenre}`.toLowerCase();
+      if (/zakir\s*naik|জাকির\s*নায়েক|জাকির\s*নায়েক/.test(wazHay)) {
+        artworkUrl =
+          'https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6e/Dr_Zakir_Naik_%28cropped%29_2.jpg/500px-Dr_Zakir_Naik_%28cropped%29_2.jpg';
+        hasRealArtwork = true;
+      } else if (/azhari|আজহারী|আজহারি/.test(wazHay)) {
+        artworkUrl =
+          'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1f/Mizanur_Rahman_Azhari_in_2023.png/500px-Mizanur_Rahman_Azhari_in_2023.png';
+        hasRealArtwork = true;
+      } else if (/olipuri|ওলীপুরী|ওলিপুরী|অলিপুরী/.test(wazHay)) {
+        artworkUrl =
+          'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a0/Nurul_Islam_Olipuri.jpg/500px-Nurul_Islam_Olipuri.jpg';
+        hasRealArtwork = true;
+      } else if (/waz|ওয়াজ|ওয়াজ|tafsir|tafseer|boyan|বয়ান|বয়ান|তাফসির|তাফসীর/.test(wazHay)) {
+        artworkUrl = /tafsir|tafseer|quran|surah|তাফসির|তাফসীর|কুরআন|সূরা/.test(wazHay)
+          ? '/assets/waz/waz-tafsir.jpg'
+          : /ramadan|namaz|jannah|dua|রামাদান|রমজান|নামাজ|জান্নাত|দোয়া|মসজিদ/.test(wazHay)
+          ? '/assets/waz/waz-mosque.jpg'
+          : '/assets/waz/waz-mahfil.jpg';
+        hasRealArtwork = true;
+      }
+    }
     const rawDownloads = Number(docItem.downloads);
     const playCount = Number.isFinite(rawDownloads) && rawDownloads > 0 ? Math.round(rawDownloads) : undefined;
 
@@ -286,6 +348,7 @@ async function resolveArchiveItem(
         album: f.album?.trim() || itemTitle,
         durationSec: len > 0 ? len : 210,
         artworkUrl,
+        hasRealArtwork,
         streamUrl: `https://archive.org/download/${encodeURIComponent(id)}/${encodedPath}`,
         proxyEligible: true,
         source: 'archive' as const,
@@ -544,7 +607,7 @@ function apiRateLimit(req: Request, res: Response, next: () => void) {
   rateBuckets.set(ip, recent);
   next();
 }
-app.use(['/api/search', '/api/catalog', '/api/radio'], apiRateLimit);
+app.use(['/api/search', '/api/catalog', '/api/radio', '/api/latest', '/api/artwork'], apiRateLimit);
 
 const responseCache = new Map<string, { expires: number; body: unknown }>();
 function getCached<T>(key: string): T | null {
@@ -560,15 +623,592 @@ function setCached(key: string, body: unknown, ttlMs = 5 * 60 * 1000) {
   responseCache.set(key, { expires: Date.now() + ttlMs, body });
 }
 
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, uptimeSec: Math.round(process.uptime()) });
+type CuratedCatalogTrack = NormalizedTrack & {
+  category?: 'bangla_song' | 'bangla_gojol' | 'bangla_waz' | 'indian_viral' | 'global_viral';
+};
+
+function loadJsonCatalog(fileName: string): CuratedCatalogTrack[] {
+  const candidates = [
+    path.resolve(__dirname, `public/data/${fileName}`),
+    path.resolve(__dirname, `dist/data/${fileName}`),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (Array.isArray(raw)) {
+        return raw.filter((item): item is CuratedCatalogTrack => Boolean(item && item.id && item.streamUrl));
+      }
+    } catch {
+      // Try next path
+    }
+  }
+  return [];
+}
+
+const BANGLA_LIBRARY: CuratedCatalogTrack[] = loadJsonCatalog('bangla-catalog.json');
+const GLOBAL_INDIAN_LIBRARY: CuratedCatalogTrack[] = loadJsonCatalog('global-indian-catalog.json');
+const INDIAN_VIRAL_LIBRARY: CuratedCatalogTrack[] = GLOBAL_INDIAN_LIBRARY.filter(
+  (t) => t.category === 'indian_viral'
+);
+const GLOBAL_VIRAL_LIBRARY: CuratedCatalogTrack[] = GLOBAL_INDIAN_LIBRARY.filter(
+  (t) => t.category === 'global_viral'
+);
+
+const LIBRARY_COUNTS = {
+  all: BANGLA_LIBRARY.length,
+  song: BANGLA_LIBRARY.filter((t) => t.category === 'bangla_song').length,
+  gojol: BANGLA_LIBRARY.filter((t) => t.category === 'bangla_gojol').length,
+  waz: BANGLA_LIBRARY.filter((t) => t.category === 'bangla_waz').length,
+  indian: INDIAN_VIRAL_LIBRARY.length,
+  global: GLOBAL_VIRAL_LIBRARY.length,
+};
+
+function filterTrackCollection(
+  sourceList: CuratedCatalogTrack[],
+  opts: {
+    category: string;
+    q?: string;
+    lengthFilter?: string;
+    offset?: number;
+    limit?: number;
+  }
+) {
+  const lengthFilter = opts.lengthFilter || 'all';
+  const rawQ = (opts.q || '').trim().toLowerCase();
+  const offset = Math.max(0, opts.offset || 0);
+  const limit = Math.max(10, Math.min(60, opts.limit || 30));
+
+  let list = sourceList;
+
+  if (lengthFilter === 'short') {
+    list = list.filter((t) => t.durationSec > 0 && t.durationSec < 150);
+  } else if (lengthFilter === 'full') {
+    list = list.filter((t) => t.durationSec >= 150);
+  }
+
+  if (rawQ) {
+    const isGojolWord = /গজল|হামদ|নাত|ইসলামিক|gojol|gazal|ghazal|nasheed|naat/.test(rawQ);
+    const isWazWord = /ওয়াজ|ওয়াজ|তাফসির|বয়ান|বয়ান|waz|tafsir|tafseer|bayan/.test(rawQ);
+    const tokens = rawQ.split(/\s+/).filter((t) => t.length >= 2);
+    list = list.filter((t) => {
+      const hay = `${t.title} ${t.artist} ${t.album} ${t.genre}`.toLowerCase();
+      if (hay.includes(rawQ)) return true;
+      if (tokens.length > 0 && tokens.every((tok) => hay.includes(tok))) return true;
+      if (isGojolWord && tokens.length === 1 && t.category === 'bangla_gojol') return true;
+      if (isWazWord && tokens.length === 1 && t.category === 'bangla_waz') return true;
+      return false;
+    });
+  }
+
+  const total = list.length;
+  const page = list.slice(offset, offset + limit);
+  return {
+    category: opts.category,
+    total,
+    counts: LIBRARY_COUNTS,
+    offset,
+    hasMore: offset + page.length < total,
+    tracks: page,
+  };
+}
+
+function queryBanglaLibrary(opts: {
+  category?: string;
+  q?: string;
+  lengthFilter?: string;
+  offset?: number;
+  limit?: number;
+}) {
+  const category = opts.category || 'bangla_all';
+  let list = BANGLA_LIBRARY;
+  if (category === 'bangla_song' || category === 'bangla') {
+    list = list.filter((t) => t.category === 'bangla_song');
+  } else if (category === 'bangla_gojol' || category === 'islamic') {
+    list = list.filter((t) => t.category === 'bangla_gojol');
+  } else if (category === 'bangla_waz') {
+    list = list.filter((t) => t.category === 'bangla_waz');
+  }
+  return filterTrackCollection(list, { ...opts, category });
+}
+
+// =====================================================================
+// ZERO-KEY AUTOMATIC NEW & TRENDING RELEASES COLLECTOR
+// Refreshes every 30 minutes automatically without manual uploads!
+// =====================================================================
+type ITunesRssEntry = {
+  id?: { attributes?: { 'im:id'?: string } };
+  'im:name'?: { label?: string };
+  'im:artist'?: { label?: string };
+  'im:collection'?: { 'im:name'?: { label?: string } };
+  'im:image'?: Array<{ label?: string }>;
+  'im:releaseDate'?: { label?: string };
+  category?: { attributes?: { label?: string } };
+  link?: Array<{ attributes?: { rel?: string; type?: string; href?: string } }>;
+};
+
+let LIVE_AUTO_RELEASES: NormalizedTrack[] = [];
+let lastAutoSyncedAt = 0;
+let autoSyncPromise: Promise<void> | null = null;
+const AUTO_SYNC_INTERVAL_MS = 30 * 60 * 1000;
+const AUTO_SYNC_MANUAL_COOLDOWN_MS = 60 * 1000;
+
+async function fetchAppleTopChart(
+  country: 'in' | 'us',
+  bucket: 'indian' | 'global',
+  limit = 40
+): Promise<NormalizedTrack[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://itunes.apple.com/${country}/rss/topsongs/limit=${limit}/json`,
+      8000
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { feed?: { entry?: ITunesRssEntry[] } };
+    const entries = Array.isArray(data.feed?.entry) ? data.feed.entry : [];
+    const out: NormalizedTrack[] = [];
+    for (const item of entries) {
+      const previewLink = item.link?.find(
+        (l) => l.attributes?.rel === 'enclosure' && l.attributes?.href
+      )?.attributes?.href;
+      const title = item['im:name']?.label?.trim();
+      if (!previewLink || !title) continue;
+      const rawImg = item['im:image']?.[item['im:image'].length - 1]?.label || '';
+      const artworkUrl = rawImg.replace(/\/\d+x\d+bb\./, '/600x600bb.');
+      const trackId = item.id?.attributes?.['im:id'] || Math.random().toString(36).slice(2);
+      out.push({
+        id: `auto-apple-${country}-${trackId}`,
+        title,
+        artist: item['im:artist']?.label?.trim() || 'চার্ট শিল্পী',
+        album: item['im:collection']?.['im:name']?.label?.trim() || 'নতুন রিলিজ',
+        durationSec: 30,
+        artworkUrl,
+        hasRealArtwork: Boolean(artworkUrl),
+        streamUrl: previewLink,
+        proxyEligible: isAllowedProxyUrl(previewLink) !== null,
+        source: 'itunes',
+        isFullTrack: false,
+        genre: bucket === 'indian' ? 'ইন্ডিয়ান নতুন' : 'বিশ্ব নতুন',
+        releaseDate: item['im:releaseDate']?.label,
+        autoBucket: bucket,
+        isAutoLatest: true,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchArchiveLatestBangla(limit = 16): Promise<NormalizedTrack[]> {
+  try {
+    const q =
+      'mediatype:audio AND (bangla OR bengali OR kalarab OR rabindra OR nazrul OR gojol OR waz) AND -surah AND -murottal AND -podcast AND -episode AND -news';
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+      q
+    )}&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=downloads&fl[]=addeddate&sort[]=addeddate+desc&rows=14&page=1&output=json`;
+    const res = await fetchWithTimeout(url, 8000);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { response?: { docs?: ArchiveDoc[] } };
+    const docs = Array.isArray(data.response?.docs) ? data.response.docs : [];
+    const filteredDocs = docs.filter((d) => {
+      const text = `${d.identifier || ''} ${firstText(d.title, '')}`.toLowerCase();
+      return !/episode|podcast|news|broadcast|bulletin|voa\b|bbc\b|\d{4}-\d{2}-\d{2}/.test(text);
+    });
+    const settled = await Promise.allSettled(
+      filteredDocs.slice(0, 8).map((d) => resolveArchiveItem(d, [], 2))
+    );
+    const out: NormalizedTrack[] = [];
+    for (const entry of settled) {
+      if (entry.status !== 'fulfilled') continue;
+      for (const t of entry.value) {
+        if (/^(episode|track|audio)[-_ ]?\d+/i.test(t.title)) continue;
+        if (/\d{4}-\d{2}-\d{2}/.test(t.title)) continue;
+        out.push({
+          ...t,
+          id: `auto-arch-${t.id}`,
+          genre: 'নতুন বাংলা',
+          autoBucket: 'bangla',
+          isAutoLatest: true,
+        });
+      }
+    }
+    return out.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchAudiusTrendingWeek(limit = 35): Promise<NormalizedTrack[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.audius.co/v1/tracks/trending?app_name=AirTune&time=week&limit=${limit}`,
+      8000
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { data?: AudiusTrack[] };
+    if (!Array.isArray(data.data)) return [];
+    return mapAudiusList(data.data).map((t) => ({
+      ...t,
+      id: `auto-aud-w-${t.id}`,
+      genre: 'বিশ্ব নতুন',
+      autoBucket: 'global' as const,
+      isAutoLatest: true,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchAudiusRecentQuery(
+  query: string,
+  bucket: 'bangla' | 'indian' | 'global',
+  genreLabel: string,
+  limit = 16
+): Promise<NormalizedTrack[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(
+        query
+      )}&app_name=AirTune&sort_method=recent&limit=${limit}`,
+      8000
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { data?: AudiusTrack[] };
+    if (!Array.isArray(data.data)) return [];
+    return mapAudiusList(data.data).map((t) => ({
+      ...t,
+      id: `auto-aud-${bucket}-${t.id}`,
+      genre: genreLabel,
+      autoBucket: bucket,
+      isAutoLatest: true,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function autoRefreshLiveReleases(force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && lastAutoSyncedAt > 0 && now - lastAutoSyncedAt < AUTO_SYNC_INTERVAL_MS) {
+    return;
+  }
+  if (force && lastAutoSyncedAt > 0 && now - lastAutoSyncedAt < AUTO_SYNC_MANUAL_COOLDOWN_MS) {
+    return;
+  }
+  if (autoSyncPromise) return autoSyncPromise;
+
+  autoSyncPromise = (async () => {
+    try {
+      const [
+        audiusWeekly,
+        audiusIndian,
+        audiusBangla,
+        archiveBangla,
+        appleIndia,
+        appleGlobal,
+      ] = await Promise.allSettled([
+        fetchAudiusTrendingWeek(35),
+        fetchAudiusRecentQuery('bollywood hindi new', 'indian', 'ইন্ডিয়ান নতুন', 20),
+        fetchAudiusRecentQuery('bangla new song', 'bangla', 'নতুন বাংলা', 16),
+        fetchArchiveLatestBangla(16),
+        fetchAppleTopChart('in', 'indian', 40),
+        fetchAppleTopChart('us', 'global', 40),
+      ]);
+
+      const collected: NormalizedTrack[] = [];
+      const seenKeys = new Set<string>();
+      const pushList = (res: PromiseSettledResult<NormalizedTrack[]>) => {
+        if (res.status !== 'fulfilled') return;
+        for (const t of res.value) {
+          const dedupKey = `${t.title.toLowerCase().trim()}::${t.artist.toLowerCase().trim().slice(0, 14)}`;
+          if (seenKeys.has(dedupKey)) continue;
+          seenKeys.add(dedupKey);
+          collected.push(t);
+        }
+      };
+
+      // Prioritize full-length free streams first, then official daily Apple top charts
+      pushList(archiveBangla);
+      pushList(audiusBangla);
+      pushList(audiusIndian);
+      pushList(audiusWeekly);
+      pushList(appleIndia);
+      pushList(appleGlobal);
+
+      // Automatically resolve real original release banners for any newly arrived tracks missing one
+      const needArt = collected.filter((t) => !t.hasRealArtwork && t.genre !== 'বাংলা ওয়াজ').slice(0, 20);
+      if (needArt.length > 0) {
+        await Promise.allSettled(
+          needArt.map(async (t) => {
+            const real = await resolveOfficialArtwork(t.title, t.artist);
+            if (real) {
+              t.artworkUrl = real;
+              t.hasRealArtwork = true;
+            }
+          })
+        );
+      }
+
+      if (collected.length > 0) {
+        LIVE_AUTO_RELEASES = collected;
+        lastAutoSyncedAt = Date.now();
+      }
+    } finally {
+      autoSyncPromise = null;
+    }
+  })();
+
+  return autoSyncPromise;
+}
+
+function getLatestCounts() {
+  return {
+    all: LIVE_AUTO_RELEASES.length,
+    bangla: LIVE_AUTO_RELEASES.filter((t) => t.autoBucket === 'bangla').length,
+    indian: LIVE_AUTO_RELEASES.filter((t) => t.autoBucket === 'indian').length,
+    global: LIVE_AUTO_RELEASES.filter((t) => t.autoBucket === 'global').length,
+  };
+}
+
+function queryAutoLatest(opts: {
+  bucket?: string;
+  q?: string;
+  lengthFilter?: string;
+  offset?: number;
+  limit?: number;
+}) {
+  const bucket = opts.bucket || 'all';
+  const lengthFilter = opts.lengthFilter || 'all';
+  const rawQ = (opts.q || '').trim().toLowerCase();
+  const offset = Math.max(0, opts.offset || 0);
+  const limit = Math.max(10, Math.min(100, opts.limit || 40));
+
+  let list = LIVE_AUTO_RELEASES;
+  if (bucket === 'bangla' || bucket === 'indian' || bucket === 'global') {
+    list = list.filter((t) => t.autoBucket === bucket);
+  }
+  if (lengthFilter === 'short') {
+    list = list.filter((t) => t.durationSec > 0 && t.durationSec < 150);
+  } else if (lengthFilter === 'full') {
+    list = list.filter((t) => t.durationSec >= 150);
+  }
+  if (rawQ) {
+    const tokens = rawQ.split(/\s+/).filter((tok) => tok.length >= 2);
+    list = list.filter((t) => {
+      const hay = `${t.title} ${t.artist} ${t.album} ${t.genre}`.toLowerCase();
+      return hay.includes(rawQ) || (tokens.length > 0 && tokens.every((tok) => hay.includes(tok)));
+    });
+  }
+
+  const total = list.length;
+  const page = list.slice(offset, offset + limit);
+  return {
+    category: 'auto_latest',
+    bucket,
+    lastSyncedAt: lastAutoSyncedAt,
+    total,
+    counts: LIBRARY_COUNTS,
+    latestCounts: getLatestCounts(),
+    offset,
+    hasMore: offset + page.length < total,
+    tracks: page,
+  };
+}
+
+// =====================================================================
+// REAL ORIGINAL RELEASE ARTWORK RESOLVER (Deezer 500x500 + iTunes 600x600)
+// Cached for 24h in memory; zero API keys; strict title overlap verification!
+// =====================================================================
+const artworkLookupCache = new Map<string, { expires: number; url: string | null }>();
+
+function cleanTitleForArtwork(raw: string): string {
+  let s = String(raw || '');
+  const parenMatch = s.match(
+    /^(?:rabindra\s*sangeet|nazrul\s*geeti|adhunik\s*gan|bangla\s*song|islamic\s*song|gojol|ghazal)\s*\(([^)]+)\)/i
+  );
+  if (parenMatch && parenMatch[1]) s = parenMatch[1];
+  return s
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(
+      /\b(video song|audio song|full song|lyric|lyrics|official|hd|mp3|320kbps|128kbps|songspk|jukebox|remix|dj|mp 3|collection|from|vevo|feat|ft|kbps|gojol|gazal|ghazal|islamic song|bangla|new|by)\b/gi,
+      ' '
+    )
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/^\d+[\s._-]+/, '')
+    .replace(/[^a-zA-Z0-9\s\u0980-\u09ff]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function artworkTitleMatches(queryTitle: string, candidateTitle: string): boolean {
+  const q = cleanTitleForArtwork(queryTitle).toLowerCase();
+  const c = cleanTitleForArtwork(candidateTitle).toLowerCase();
+  if (!q || !c || q.length < 3) return false;
+  if (c === q || c.includes(q) || q.includes(c)) return true;
+  const qToks = q.split(' ').filter((t) => t.length >= 3);
+  if (qToks.length === 0) return false;
+  const hits = qToks.reduce((acc, tok) => (c.includes(tok) ? acc + 1 : acc), 0);
+  return hits / qToks.length >= 0.65;
+}
+
+async function resolveOfficialArtwork(title: string, artist = ''): Promise<string | null> {
+  const cleanedTitle = cleanTitleForArtwork(title).split(' ').slice(0, 5).join(' ');
+  if (!cleanedTitle || cleanedTitle.length < 3) return null;
+
+  const cacheKey = cleanedTitle.toLowerCase();
+  const cached = artworkLookupCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) {
+    return cached.url;
+  }
+
+  let foundUrl: string | null = null;
+
+  // 1. Primary: Deezer official release cover art (fast, generous rate limit, 500x500)
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.deezer.com/search?q=${encodeURIComponent(cleanedTitle)}&limit=4`,
+      4500
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        data?: Array<{ title?: string; album?: { cover_big?: string; cover_xl?: string } }>;
+      };
+      const match = (data.data || []).find(
+        (x) => (x.album?.cover_big || x.album?.cover_xl) && artworkTitleMatches(title, x.title || '')
+      );
+      if (match) {
+        foundUrl = match.album?.cover_big || match.album?.cover_xl || null;
+      }
+    }
+  } catch {
+    // Fall through to iTunes
+  }
+
+  // 2. Fallback: Apple Music / iTunes official cover art (600x600bb)
+  if (!foundUrl) {
+    try {
+      const q = artist && artist.length < 35 ? `${cleanedTitle} ${cleanTitleForArtwork(artist).split(' ')[0] || ''}`.trim() : cleanedTitle;
+      const res = await fetchWithTimeout(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=3`,
+        4500
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { results?: ITunesResult[] };
+        const match = (data.results || []).find(
+          (x) => x.artworkUrl100 && artworkTitleMatches(title, x.trackName || '')
+        );
+        if (match?.artworkUrl100) {
+          foundUrl = match.artworkUrl100.replace('100x100bb', '600x600bb');
+        }
+      }
+    } catch {
+      // No artwork found
+    }
+  }
+
+  if (artworkLookupCache.size > 1000) {
+    const first = artworkLookupCache.keys().next().value;
+    if (first) artworkLookupCache.delete(first);
+  }
+  artworkLookupCache.set(cacheKey, {
+    expires: Date.now() + (foundUrl ? 24 * 60 * 60 * 1000 : 6 * 60 * 60 * 1000),
+    url: foundUrl,
+  });
+  return foundUrl;
+}
+
+app.get('/api/artwork', async (req: Request, res: Response) => {
+  const title = typeof req.query.title === 'string' ? req.query.title.slice(0, 120) : '';
+  const artist = typeof req.query.artist === 'string' ? req.query.artist.slice(0, 80) : '';
+  if (!title.trim()) {
+    res.json({ artworkUrl: null });
+    return;
+  }
+  const artworkUrl = await resolveOfficialArtwork(title, artist);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.json({ artworkUrl });
 });
 
-// Unlimited paginated free full-length music catalog (Audius + Archive + optional iTunes supplement)
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    uptimeSec: Math.round(process.uptime()),
+    banglaLibraryCount: LIBRARY_COUNTS.all,
+    indianLibraryCount: LIBRARY_COUNTS.indian,
+    globalLibraryCount: LIBRARY_COUNTS.global,
+    totalCuratedCount: LIBRARY_COUNTS.all + LIBRARY_COUNTS.indian + LIBRARY_COUNTS.global,
+    autoLatestCount: LIVE_AUTO_RELEASES.length,
+    lastAutoSyncedAt,
+  });
+});
+
+// Zero-key automatic new/upcoming & trending releases endpoint
+app.get('/api/latest', async (req: Request, res: Response) => {
+  const bucket = typeof req.query.bucket === 'string' ? req.query.bucket : 'all';
+  const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 100) : '';
+  const lengthFilter = typeof req.query.length === 'string' ? req.query.length : 'all';
+  const offset = Math.max(0, Math.min(500, Number(req.query.offset) || 0));
+  const limit = Math.max(10, Math.min(100, Number(req.query.limit) || 40));
+  const forceRefresh = req.query.refresh === '1';
+
+  if (forceRefresh || LIVE_AUTO_RELEASES.length === 0) {
+    await autoRefreshLiveReleases(forceRefresh);
+  }
+  res.json(queryAutoLatest({ bucket, q, lengthFilter, offset, limit }));
+});
+
+// Fast paginated endpoint for the 1,858+ curated free Bengali library (songs, gojols, waz)
+app.get('/api/bangla-library', (req: Request, res: Response) => {
+  const category = typeof req.query.category === 'string' ? req.query.category : 'bangla_all';
+  const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 100) : '';
+  const lengthFilter = typeof req.query.length === 'string' ? req.query.length : 'all';
+  const offset = Math.max(0, Math.min(5000, Number(req.query.offset) || 0));
+  const limit = Math.max(10, Math.min(60, Number(req.query.limit) || 30));
+  res.json(queryBanglaLibrary({ category, q, lengthFilter, offset, limit }));
+});
+
+// Unlimited paginated free full-length music catalog (3,800+ curated Bangla/Indian/Global + Live Auto Releases + Audius/Archive/iTunes)
 app.get('/api/catalog', async (req: Request, res: Response) => {
-  const category = typeof req.query.category === 'string' ? req.query.category : 'trending';
-  const offset = Math.max(0, Math.min(200, Number(req.query.offset) || 0));
-  const limit = Math.max(6, Math.min(30, Number(req.query.limit) || 20));
+  const category = typeof req.query.category === 'string' ? req.query.category : 'bangla_all';
+  const offset = Math.max(0, Math.min(5000, Number(req.query.offset) || 0));
+  const limit = Math.max(6, Math.min(50, Number(req.query.limit) || 30));
+  const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 100) : '';
+  const lengthFilter = typeof req.query.length === 'string' ? req.query.length : 'all';
+  const bucket = typeof req.query.bucket === 'string' ? req.query.bucket : 'all';
+
+  if (category === 'auto_latest') {
+    const forceRefresh = req.query.refresh === '1';
+    if (forceRefresh || LIVE_AUTO_RELEASES.length === 0) {
+      await autoRefreshLiveReleases(forceRefresh);
+    }
+    res.json(queryAutoLatest({ bucket, q, lengthFilter, offset, limit }));
+    return;
+  }
+
+  if (category === 'indian_viral' && INDIAN_VIRAL_LIBRARY.length > 0) {
+    res.json(filterTrackCollection(INDIAN_VIRAL_LIBRARY, { category, q, lengthFilter, offset, limit }));
+    return;
+  }
+
+  if (category === 'global_viral' && GLOBAL_VIRAL_LIBRARY.length > 0) {
+    res.json(filterTrackCollection(GLOBAL_VIRAL_LIBRARY, { category, q, lengthFilter, offset, limit }));
+    return;
+  }
+
+  if (
+    BANGLA_LIBRARY.length > 0 &&
+    (category === 'bangla_all' ||
+      category === 'bangla_song' ||
+      category === 'bangla_gojol' ||
+      category === 'bangla_waz' ||
+      category === 'bangla' ||
+      category === 'islamic')
+  ) {
+    res.json(queryBanglaLibrary({ category, q, lengthFilter, offset, limit }));
+    return;
+  }
+
   const cacheKey = `catalog::${category}::${offset}::${limit}`;
   const cached = getCached<Record<string, unknown>>(cacheKey);
   if (cached) {
@@ -690,6 +1330,34 @@ app.get('/api/search', async (req: Request, res: Response) => {
         }
       }
     };
+
+    // Blend instant verified matches from our 3,800+ free Bangla/Indian/Global catalog & live auto-releases on page 0
+    if (offset === 0 && wantFull) {
+      if (BANGLA_LIBRARY.length > 0) {
+        const localBanglaHits = queryBanglaLibrary({
+          category: 'bangla_all',
+          q: rawQuery,
+          limit: 12,
+        }).tracks;
+        if (localBanglaHits.length > 0) pushUnique(localBanglaHits);
+      }
+      if (GLOBAL_INDIAN_LIBRARY.length > 0) {
+        const localGlobalHits = filterTrackCollection(GLOBAL_INDIAN_LIBRARY, {
+          category: 'global_indian',
+          q: rawQuery,
+          limit: 12,
+        }).tracks;
+        if (localGlobalHits.length > 0) pushUnique(localGlobalHits);
+      }
+      if (LIVE_AUTO_RELEASES.length > 0) {
+        const autoHits = queryAutoLatest({
+          bucket: 'all',
+          q: rawQuery,
+          limit: 8,
+        }).tracks;
+        if (autoHits.length > 0) pushUnique(autoHits);
+      }
+    }
 
     for (const entry of fullSettled) {
       if (entry.status === 'fulfilled') pushUnique(entry.value);
@@ -906,10 +1574,35 @@ app.use((_err: unknown, _req: Request, res: Response, _next: () => void) => {
 
 async function startServer() {
   if (!isProd) {
+    if (!process.env.DISABLE_HMR) process.env.DISABLE_HMR = 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // Preview proxy disables HMR WebSockets; neutralize only the socket connect call while keeping all exports intact
+    app.get('/@vite/client', async (_req: Request, res: Response, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled in preview */'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;'
+          );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(patched);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   } else {
@@ -943,9 +1636,16 @@ async function startServer() {
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`AirTune server listening on http://localhost:${PORT}`);
+    // Trigger initial non-blocking auto-sync & schedule every 30 minutes
+    void autoRefreshLiveReleases(false);
   });
+  const syncTimer = setInterval(() => {
+    void autoRefreshLiveReleases(false);
+  }, AUTO_SYNC_INTERVAL_MS);
+  syncTimer.unref();
 
   const shutdown = () => {
+    clearInterval(syncTimer);
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

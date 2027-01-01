@@ -1,6 +1,7 @@
-import { Music2, Pause, Play, X } from 'lucide-react';
+import { Pause, Play, X } from 'lucide-react';
 import type { AudioTrack } from '../types';
 import { formatTime } from '../lib/constants';
+import { TrackArtwork } from './TrackArtwork';
 
 interface QueueDrawerProps {
   open: boolean;
@@ -70,16 +71,7 @@ export function QueueDrawer({
                     className="flex items-center gap-3 min-w-0 flex-1 text-left"
                   >
                     <div className="w-10 h-10 rounded-lg overflow-hidden bg-[#20242B] border border-[#2D313B] shrink-0 flex items-center justify-center relative">
-                      {track.artworkUrl ? (
-                        <img
-                          src={track.artworkUrl}
-                          alt={track.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <Music2 className="w-4 h-4 text-[#E8923E]" />
-                      )}
+                      <TrackArtwork track={track} iconClassName="w-4 h-4 text-[#E8923E]" />
                       {active ? (
                         <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
                           {isPlaying ? (
